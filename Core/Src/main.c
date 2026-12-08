@@ -18,10 +18,14 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "stm32g4xx_hal.h"
+#include "stm32g4xx_hal_def.h"
+#include "stm32g4xx_hal_fdcan.h"
+#include <stdint.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -47,7 +51,8 @@ TIM_HandleTypeDef htim6;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-
+volatile int32_t found_motor_id = -1;
+volatile uint8_t scan_done = 0u;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -57,12 +62,18 @@ static void MX_USART2_UART_Init(void);
 static void MX_FDCAN1_Init(void);
 static void MX_TIM6_Init(void);
 /* USER CODE BEGIN PFP */
-
+int _write(int file, char *ptr, int len);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+int _write(int file, char *ptr, int len)
+{
+  (void)file;
+  HAL_UART_Transmit(&huart2, (uint8_t*)ptr, (uint16_t)len, HAL_MAX_DELAY);
+  return len;
 
+}
 /* USER CODE END 0 */
 
 /**
@@ -72,8 +83,7 @@ static void MX_TIM6_Init(void);
 int main(void)
 {
 
-  /* USER CODE BEGIN 1 */
-
+  /* USER CODE BEGIN 1 */  
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -99,6 +109,85 @@ int main(void)
   MX_TIM6_Init();
   /* USER CODE BEGIN 2 */
 
+  // 送信id
+  // 0〜7	8ビット	宛先。STM32 からモーターへ送るときは、モーターの CAN ID 
+  // 8〜15	8ビット	追加情報の下位8ビット。ID取得要求では、ホスト ID
+  // 16〜23	8ビット	追加情報の上位8ビット。ID取得要求では 0 。通信タイプによって用途が変わる。
+  // 24〜28	5ビット	通信タイプ。0 は ID取得、3 はモーター有効化、4 は停止。
+
+  // 返信id
+  // ビット	値	意味
+  //  28〜24	0	通信タイプ 0（ID取得の返信）
+  //  15〜8	0x05	返信したモーターの CAN ID
+  // 7〜0	0xFE	ID取得の返信で使われる固定値
+
+  FDCAN_FilterTypeDef filter = {0};
+  filter.IdType = FDCAN_EXTENDED_ID;
+  filter.FilterIndex = 0u;
+  filter.FilterType = FDCAN_FILTER_MASK;          // FILTERIDで設定した値に
+  filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;  // FIFO0に
+  filter.FilterID1 = 0x000000FEU;
+  filter.FilterID2 = 0x1FFF00FFU;
+
+  if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK || HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK || HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+    Error_Handler();
+  }
+
+  const uint32_t host_id = 0xFDU;
+  uint8_t tx_data[8] = {0};
+
+  FDCAN_TxHeaderTypeDef tx_header = {0};
+  tx_header.IdType = FDCAN_EXTENDED_ID;
+  tx_header.TxFrameType = FDCAN_DATA_FRAME;
+  tx_header.DataLength = FDCAN_DLC_BYTES_8;
+  tx_header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  tx_header.BitRateSwitch = FDCAN_BRS_OFF;            // 転送速度を変えない
+  tx_header.FDFormat = FDCAN_CLASSIC_CAN;
+  tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;  // fifoにデータを保存しない
+  
+  for (uint32_t candidate_id = 0U; candidate_id <= 255U; candidate_id++) {
+
+    tx_header.Identifier = (host_id << 8) | candidate_id;
+    
+    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_header, tx_data) != HAL_OK) {
+      Error_Handler();
+    }
+
+    const uint32_t expected_reply = (candidate_id << 8) | 0xFEU;  // 受信すると予想されるID
+    const uint32_t start_tick = HAL_GetTick();
+
+    while ((HAL_GetTick() - start_tick) < 20U) {
+
+      if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) == 0u) {  //受信データがあるか確認
+        continue;
+      }
+
+      FDCAN_RxHeaderTypeDef rx_header = {0};
+      uint8_t rx_data[64] = {0};
+
+      if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &rx_header, rx_data) != HAL_OK) {
+        Error_Handler();
+      }
+
+      if (rx_header.Identifier == expected_reply && rx_header.DataLength == FDCAN_DLC_BYTES_8) {
+        found_motor_id = (int32_t)candidate_id;
+        break;
+      }
+    }
+
+    if (found_motor_id >= 0) {
+      break;
+    }
+    
+  }
+
+  if (found_motor_id >= 0) {
+    printf("canidが見つかりました。%dです。", found_motor_id);
+  } 
+  else {
+    printf("canidは見つかりませんでした。");
+  }
+  fflush(stdout);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -174,7 +263,7 @@ static void MX_FDCAN1_Init(void)
   /* USER CODE END FDCAN1_Init 1 */
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.ClockDivider = FDCAN_CLOCK_DIV1;
-  hfdcan1.Init.FrameFormat = FDCAN_FRAME_FD_BRS;
+  hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
   hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
   hfdcan1.Init.AutoRetransmission = DISABLE;
   hfdcan1.Init.TransmitPause = DISABLE;
@@ -188,7 +277,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.DataTimeSeg1 = 15;
   hfdcan1.Init.DataTimeSeg2 = 4;
   hfdcan1.Init.StdFiltersNbr = 1;
-  hfdcan1.Init.ExtFiltersNbr = 0;
+  hfdcan1.Init.ExtFiltersNbr = 1;
   hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
   if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
   {
