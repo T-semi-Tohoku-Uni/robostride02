@@ -18,10 +18,6 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "stm32g4xx_hal.h"
-#include "stm32g4xx_hal_def.h"
-#include "stm32g4xx_hal_fdcan.h"
-#include <stdint.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -45,6 +41,7 @@
 
 /* Private variables ---------------------------------------------------------*/
 FDCAN_HandleTypeDef hfdcan1;
+FDCAN_HandleTypeDef hfdcan3;
 
 TIM_HandleTypeDef htim6;
 
@@ -61,6 +58,7 @@ static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_FDCAN1_Init(void);
 static void MX_TIM6_Init(void);
+static void MX_FDCAN3_Init(void);
 /* USER CODE BEGIN PFP */
 int _write(int file, char *ptr, int len);
 /* USER CODE END PFP */
@@ -83,7 +81,7 @@ int _write(int file, char *ptr, int len)
 int main(void)
 {
 
-  /* USER CODE BEGIN 1 */  
+  /* USER CODE BEGIN 1 */
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -107,6 +105,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_FDCAN1_Init();
   MX_TIM6_Init();
+  MX_FDCAN3_Init();
   /* USER CODE BEGIN 2 */
 
   // 送信id
@@ -129,7 +128,7 @@ int main(void)
   filter.FilterID1 = 0x000000FEU;
   filter.FilterID2 = 0x1FFF00FFU;
 
-  if (HAL_FDCAN_ConfigFilter(&hfdcan1, &filter) != HAL_OK || HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK || HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+  if (HAL_FDCAN_ConfigFilter(&hfdcan3, &filter) != HAL_OK || HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK || HAL_FDCAN_Start(&hfdcan3) != HAL_OK) {
     Error_Handler();
   }
 
@@ -149,7 +148,7 @@ int main(void)
 
     tx_header.Identifier = (host_id << 8) | candidate_id;
     
-    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_header, tx_data) != HAL_OK) {
+    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &tx_header, tx_data) != HAL_OK) {
       Error_Handler();
     }
 
@@ -158,14 +157,14 @@ int main(void)
 
     while ((HAL_GetTick() - start_tick) < 20U) {
 
-      if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) == 0u) {  //受信データがあるか確認
+      if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan3, FDCAN_RX_FIFO0) == 0u) {  //受信データがあるか確認
         continue;
       }
 
       FDCAN_RxHeaderTypeDef rx_header = {0};
       uint8_t rx_data[64] = {0};
 
-      if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &rx_header, rx_data) != HAL_OK) {
+      if (HAL_FDCAN_GetRxMessage(&hfdcan3, FDCAN_RX_FIFO0, &rx_header, rx_data) != HAL_OK) {
         Error_Handler();
       }
 
@@ -182,12 +181,13 @@ int main(void)
   }
 
   if (found_motor_id >= 0) {
-    printf("canidが見つかりました。%dです。", found_motor_id);
+    printf("canidが見つかりました。%dです。\n", found_motor_id);
   } 
   else {
-    printf("canidは見つかりませんでした。");
+    printf("canidは見つかりませんでした。\n");
   }
   fflush(stdout);
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -286,6 +286,49 @@ static void MX_FDCAN1_Init(void)
   /* USER CODE BEGIN FDCAN1_Init 2 */
 
   /* USER CODE END FDCAN1_Init 2 */
+
+}
+
+/**
+  * @brief FDCAN3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_FDCAN3_Init(void)
+{
+
+  /* USER CODE BEGIN FDCAN3_Init 0 */
+
+  /* USER CODE END FDCAN3_Init 0 */
+
+  /* USER CODE BEGIN FDCAN3_Init 1 */
+
+  /* USER CODE END FDCAN3_Init 1 */
+  hfdcan3.Instance = FDCAN3;
+  hfdcan3.Init.ClockDivider = FDCAN_CLOCK_DIV1;
+  hfdcan3.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
+  hfdcan3.Init.Mode = FDCAN_MODE_NORMAL;
+  hfdcan3.Init.AutoRetransmission = DISABLE;
+  hfdcan3.Init.TransmitPause = DISABLE;
+  hfdcan3.Init.ProtocolException = DISABLE;
+  hfdcan3.Init.NominalPrescaler = 4;
+  hfdcan3.Init.NominalSyncJumpWidth = 1;
+  hfdcan3.Init.NominalTimeSeg1 = 15;
+  hfdcan3.Init.NominalTimeSeg2 = 4;
+  hfdcan3.Init.DataPrescaler = 1;
+  hfdcan3.Init.DataSyncJumpWidth = 1;
+  hfdcan3.Init.DataTimeSeg1 = 15;
+  hfdcan3.Init.DataTimeSeg2 = 4;
+  hfdcan3.Init.StdFiltersNbr = 1;
+  hfdcan3.Init.ExtFiltersNbr = 1;
+  hfdcan3.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
+  if (HAL_FDCAN_Init(&hfdcan3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN FDCAN3_Init 2 */
+
+  /* USER CODE END FDCAN3_Init 2 */
 
 }
 
