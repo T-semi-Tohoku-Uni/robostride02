@@ -50,6 +50,8 @@ UART_HandleTypeDef huart2;
 /* USER CODE BEGIN PV */
 volatile int32_t found_motor_id = -1;
 volatile uint8_t scan_done = 0u;
+volatile uint8_t run_test = 1U;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -61,6 +63,7 @@ static void MX_TIM6_Init(void);
 static void MX_FDCAN3_Init(void);
 /* USER CODE BEGIN PFP */
 int _write(int file, char *ptr, int len);
+static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -71,6 +74,37 @@ int _write(int file, char *ptr, int len)
   HAL_UART_Transmit(&huart2, (uint8_t*)ptr, (uint16_t)len, HAL_MAX_DELAY);
   return len;
 
+}
+
+static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx) {
+    tx.Identifier = (type << 24) | (host << 8) | motor;
+    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &tx, data) != HAL_OK) {
+        return 0;
+    }
+
+    const uint32_t expected = (2U << 24) | (motor << 8) | host;
+    const uint32_t start = HAL_GetTick();
+
+    while (HAL_GetTick() - start < 100U) {
+        if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan3, FDCAN_RX_FIFO0) == 0U) {
+            continue;
+        }
+
+        FDCAN_RxHeaderTypeDef rx = {0};
+        uint8_t rx_data[64] = {0};
+
+        if (HAL_FDCAN_GetRxMessage(&hfdcan3, FDCAN_RX_FIFO0,
+                                   &rx, rx_data) != HAL_OK) {
+            return 0;
+        }
+
+        if (rx.IdType == FDCAN_EXTENDED_ID &&
+            rx.DataLength == FDCAN_DLC_BYTES_8 &&
+            (rx.Identifier & 0x1F00FFFFU) == expected) {
+            return (rx.Identifier & 0x003F0000U) == 0U;
+        }
+    }
+    return 0;
 }
 /* USER CODE END 0 */
 
@@ -125,8 +159,9 @@ int main(void)
   filter.FilterIndex = 0u;
   filter.FilterType = FDCAN_FILTER_MASK;          // FILTERIDで設定した値に
   filter.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;  // FIFO0に
-  filter.FilterID1 = 0x000000FEU;
-  filter.FilterID2 = 0x1FFF00FFU;
+  filter.FilterID1 = 0U;
+  filter.FilterID2 = 0U;
+  
 
   if (HAL_FDCAN_ConfigFilter(&hfdcan3, &filter) != HAL_OK || HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK || HAL_FDCAN_Start(&hfdcan3) != HAL_OK) {
     Error_Handler();
@@ -144,7 +179,7 @@ int main(void)
   tx_header.FDFormat = FDCAN_CLASSIC_CAN;
   tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;  // fifoにデータを保存しない
   
-  for (uint32_t candidate_id = 0U; candidate_id <= 255U; candidate_id++) {
+  for (uint32_t candidate_id = 0U; candidate_id <= 127U; candidate_id++) {
 
     tx_header.Identifier = (host_id << 8) | candidate_id;
     
@@ -187,6 +222,41 @@ int main(void)
     printf("canidは見つかりませんでした。\n");
   }
   fflush(stdout);
+
+
+
+  if (found_motor_id >= 0) {
+    const uint32_t motor = (uint32_t)found_motor_id;
+
+    // デバッガで run_test を 1 にするまで待つ
+    while (run_test == 0U) {
+        HAL_Delay(10U);
+    }
+    run_test = 0U;
+
+    uint8_t stop[8]       = {0};
+    uint8_t speed_mode[8] = {0x05, 0x70, 0, 0, 2, 0, 0, 0};
+    uint8_t speed_zero[8] = {0x0A, 0x70, 0, 0, 0, 0, 0, 0};
+    uint8_t limit_1a[8]   = {0x18, 0x70, 0, 0, 0, 0, 0x80, 0x3F};
+    uint8_t speed_slow[8] = {0x0A, 0x70, 0, 0, 0, 0, 0x00, 0x3F};  // 0と1で0x700Aで速度指令を書き込む 4から7でfloatで速度を指定,3F000000で0.5
+    uint8_t enable[8]     = {0};
+
+    int ok = rs_command(0x04U, host_id, motor, stop, tx_header) &&
+             rs_command(0x12U, host_id, motor, speed_mode, tx_header) &&
+             rs_command(0x12U, host_id, motor, speed_zero, tx_header) &&
+             rs_command(0x12U, host_id, motor, limit_1a, tx_header) &&
+             rs_command(0x03U, host_id, motor, enable, tx_header) &&
+             rs_command(0x12U, host_id, motor, speed_slow, tx_header);
+
+    if (ok) {
+        HAL_Delay(3500U);
+        rs_command(0x12U, host_id, motor, speed_slow, tx_header);
+    }
+
+    int stopped = rs_command(0x04U, host_id, motor, stop, tx_header);
+    printf("Motion reply OK: %d, Stop reply OK: %d\r\n", ok, stopped);
+    fflush(stdout);
+  }
 
   /* USER CODE END 2 */
 
