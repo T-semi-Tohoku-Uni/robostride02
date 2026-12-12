@@ -51,7 +51,6 @@ UART_HandleTypeDef huart2;
 volatile int32_t found_motor_id = -1;
 volatile uint8_t scan_done = 0u;
 volatile uint8_t run_test = 0U;
-
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -64,6 +63,9 @@ static void MX_FDCAN3_Init(void);
 /* USER CODE BEGIN PFP */
 int _write(int file, char *ptr, int len);
 static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx);
+static FDCAN_TxHeaderTypeDef can_setting(void);
+static void scan_robostide(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header);
+static void initlize_robostride(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -77,6 +79,16 @@ int _write(int file, char *ptr, int len)
 }
 
 static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx) {
+    // 0x00	0	ID取得。モーター番号とMCU固有番号を問い合わせる
+    // 0x01	1	運動制御（MIT風）。位置・速度・`Kp`・`Kd`・トルクを指令する
+    // 0x02	2	状態フィードバック。モーターが角度・速度・トルク・温度・故障状態を返す
+    // 0x03	3	有効化。モーターを指令に応じて動ける状態にする
+    // 0x04	4	停止／故障クリア。データの先頭バイトで使い分ける
+    // 0x06	6	機械原点の設定。現在位置をゼロとして設定する
+    // 0x07	7	モーターのCAN ID変更
+    // 0x11	17	パラメーター読み出し。たとえば電圧 VBUS や速度ゲインを読む
+    // 0x12	18	パラメーター書き込み。たとえばモード・目標速度・電流上限を設定する
+    // 0x15	21	故障の詳細通知。故障や警告のビットを返す
     tx.Identifier = (type << 24) | (host << 8) | motor;
     if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &tx, data) != HAL_OK) {
         return 0;
