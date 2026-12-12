@@ -105,14 +105,11 @@ static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data
         FDCAN_RxHeaderTypeDef rx = {0};
         uint8_t rx_data[64] = {0};
 
-        if (HAL_FDCAN_GetRxMessage(&hfdcan3, FDCAN_RX_FIFO0,
-                                   &rx, rx_data) != HAL_OK) {
+        if (HAL_FDCAN_GetRxMessage(&hfdcan3, FDCAN_RX_FIFO0, &rx, rx_data) != HAL_OK) {
             return 0;
         }
 
-        if (rx.IdType == FDCAN_EXTENDED_ID &&
-            rx.DataLength == FDCAN_DLC_BYTES_8 &&
-            (rx.Identifier & 0x1F00FFFFU) == expected) {
+        if (rx.IdType == FDCAN_EXTENDED_ID && rx.DataLength == FDCAN_DLC_BYTES_8 && (rx.Identifier & 0x1F00FFFFU) == expected) {
             return (rx.Identifier & 0x003F0000U) == 0U;
         }
     }
@@ -160,38 +157,37 @@ static void scan_robostide(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header) {
     uint8_t tx_data[8] = {0};
     for (uint32_t candidate_id = 0U; candidate_id <= 127U; candidate_id++) {
 
-    tx_header.Identifier = (host_id << 8) | candidate_id;
+      tx_header.Identifier = (host_id << 8) | candidate_id;
     
-    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &tx_header, tx_data) != HAL_OK) {
-      Error_Handler();
-    }
-
-    const uint32_t expected_reply = (candidate_id << 8) | 0xFEU;  // 受信すると予想されるID
-    const uint32_t start_tick = HAL_GetTick();
-
-    while ((HAL_GetTick() - start_tick) < 20U) {
-
-      if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan3, FDCAN_RX_FIFO0) == 0u) {  //受信データがあるか確認
-        continue;
-      }
-
-      FDCAN_RxHeaderTypeDef rx_header = {0};
-      uint8_t rx_data[64] = {0};
-
-      if (HAL_FDCAN_GetRxMessage(&hfdcan3, FDCAN_RX_FIFO0, &rx_header, rx_data) != HAL_OK) {
+      if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &tx_header, tx_data) != HAL_OK) {
         Error_Handler();
       }
 
-      if (rx_header.Identifier == expected_reply && rx_header.DataLength == FDCAN_DLC_BYTES_8) {
-        found_motor_id = (int32_t)candidate_id;
+      const uint32_t expected_reply = (candidate_id << 8) | 0xFEU;  // 受信すると予想されるID
+      const uint32_t start_tick = HAL_GetTick();
+
+      while ((HAL_GetTick() - start_tick) < 20U) {
+
+        if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan3, FDCAN_RX_FIFO0) == 0u) {  //受信データがあるか確認
+          continue;
+        }
+
+        FDCAN_RxHeaderTypeDef rx_header = {0};
+        uint8_t rx_data[64] = {0};
+
+        if (HAL_FDCAN_GetRxMessage(&hfdcan3, FDCAN_RX_FIFO0, &rx_header, rx_data) != HAL_OK) {
+          Error_Handler();
+        }
+
+        if (rx_header.Identifier == expected_reply && rx_header.DataLength == FDCAN_DLC_BYTES_8) {
+          found_motor_id = (int32_t)candidate_id;
+          break;
+        }
+      }
+
+      if (found_motor_id >= 0) {
         break;
       }
-    }
-
-    if (found_motor_id >= 0) {
-      break;
-    }
-    
   }
 
   if (found_motor_id >= 0) {
@@ -212,6 +208,19 @@ static void initlize_robostride(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_heade
         HAL_Delay(10U);
     }
     run_test = 0U;
+
+    // | `type` |       指令        |                           送信データ8バイトの中身                      |
+    // |   ---  |       ---         |                                    ---                                 |
+    // | `0x00` | ID取得            | `00 00 00 00 00 00 00 00`。問い合わせ先のIDは、CAN IDのビット0〜7に |
+    // | `0x01` | 運動制御（MIT風）  | `[0〜1]` 目標角度、`[2〜3]` 目標速度、`[4〜5]` `Kp`、`[6〜7]` `Kd`。それぞれ16ビットで**上位バイトから**送る。トルクはCAN ID側 |
+    // | `0x02` | 状態フィードバック | モーターからSTM32へ返るタイプ |
+    // | `0x03` | 有効化            |  00 00 00 00 00 00 00 00 |
+    // | `0x04` | 停止／故障クリア   | 通常停止は 00 00 00 00 00 00 00 00。停止と故障クリアは 01 00 00 00 00 00 00 00。 |
+    // | `0x06` | 機械原点を設定     | `[0] = 01`。現在位置を原点として設定する指令。 |
+    // | `0x07` | モーターIDを変更   | 新IDは **CAN IDのビット16〜23** に入れる。 |
+    // | `0x11` | パラメーターを読む | `[0〜1]` にパラメーター番号を**下位バイトから**入れ、`[2〜7]` は `00`。 |
+    // | `0x12` | パラメーターを書く | `[0〜1]` にパラメーター番号を**下位バイトから**入れ、`[2〜3]` は `00`。値は `[4〜7]` に入れる。`uint8_t` なら `[4]` に入れる。 |
+    // | `0x15` | 故障の詳細通知     | モーターからSTM32へ返るタイプ。 |
 
     uint8_t stop[8]       = {0};
     uint8_t speed_mode[8] = {0x05, 0x70, 0, 0, 2, 0, 0, 0};
