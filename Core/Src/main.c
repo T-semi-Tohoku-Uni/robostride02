@@ -50,7 +50,7 @@ UART_HandleTypeDef huart2;
 /* USER CODE BEGIN PV */
 volatile int32_t found_motor_id = -1;
 volatile uint8_t scan_done = 0u;
-volatile uint8_t run_test = 1U;
+volatile uint8_t run_test = 0U;
 
 /* USER CODE END PV */
 
@@ -106,42 +106,8 @@ static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data
     }
     return 0;
 }
-/* USER CODE END 0 */
 
-/**
-  * @brief  The application entry point.
-  * @retval int
-  */
-int main(void)
-{
-
-  /* USER CODE BEGIN 1 */
-  /* USER CODE END 1 */
-
-  /* MCU Configuration--------------------------------------------------------*/
-
-  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();
-
-  /* USER CODE BEGIN Init */
-
-  /* USER CODE END Init */
-
-  /* Configure the system clock */
-  SystemClock_Config();
-
-  /* USER CODE BEGIN SysInit */
-
-  /* USER CODE END SysInit */
-
-  /* Initialize all configured peripherals */
-  MX_GPIO_Init();
-  MX_USART2_UART_Init();
-  MX_FDCAN1_Init();
-  MX_TIM6_Init();
-  MX_FDCAN3_Init();
-  /* USER CODE BEGIN 2 */
-
+static FDCAN_TxHeaderTypeDef can_setting(void) {
   // 送信id
   // 0〜7	8ビット	宛先。STM32 からモーターへ送るときは、モーターの CAN ID 
   // 8〜15	8ビット	追加情報の下位8ビット。ID取得要求では、ホスト ID
@@ -167,9 +133,6 @@ int main(void)
     Error_Handler();
   }
 
-  const uint32_t host_id = 0xFDU;
-  uint8_t tx_data[8] = {0};
-
   FDCAN_TxHeaderTypeDef tx_header = {0};
   tx_header.IdType = FDCAN_EXTENDED_ID;
   tx_header.TxFrameType = FDCAN_DATA_FRAME;
@@ -178,8 +141,12 @@ int main(void)
   tx_header.BitRateSwitch = FDCAN_BRS_OFF;            // 転送速度を変えない
   tx_header.FDFormat = FDCAN_CLASSIC_CAN;
   tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;  // fifoにデータを保存しない
-  
-  for (uint32_t candidate_id = 0U; candidate_id <= 127U; candidate_id++) {
+  return tx_header;
+}
+
+static void scan_robostide(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header) {
+    uint8_t tx_data[8] = {0};
+    for (uint32_t candidate_id = 0U; candidate_id <= 127U; candidate_id++) {
 
     tx_header.Identifier = (host_id << 8) | candidate_id;
     
@@ -216,15 +183,15 @@ int main(void)
   }
 
   if (found_motor_id >= 0) {
-    printf("canidが見つかりました。%dです。\n", found_motor_id);
+    printf("canidが見つかりました。%dです。\n", (int)found_motor_id);
   } 
   else {
     printf("canidは見つかりませんでした。\n");
   }
   fflush(stdout);
+}
 
-
-
+static void initlize_robostride(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header) {
   if (found_motor_id >= 0) {
     const uint32_t motor = (uint32_t)found_motor_id;
 
@@ -250,14 +217,53 @@ int main(void)
 
     if (ok) {
         HAL_Delay(3500U);
-        rs_command(0x12U, host_id, motor, speed_slow, tx_header);
+        rs_command(0x12U, host_id, motor, speed_zero, tx_header);
     }
 
     int stopped = rs_command(0x04U, host_id, motor, stop, tx_header);
     printf("Motion reply OK: %d, Stop reply OK: %d\r\n", ok, stopped);
     fflush(stdout);
   }
+}
+/* USER CODE END 0 */
 
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_USART2_UART_Init();
+  MX_FDCAN1_Init();
+  MX_TIM6_Init();
+  MX_FDCAN3_Init();
+  /* USER CODE BEGIN 2 */
+  const uint32_t host_id = 0xFDU;
+  const FDCAN_TxHeaderTypeDef tx_header = can_setting();
+  scan_robostide(host_id, tx_header);
+  initlize_robostride(host_id, tx_header);
   /* USER CODE END 2 */
 
   /* Infinite loop */
