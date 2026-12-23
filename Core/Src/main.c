@@ -50,7 +50,7 @@ UART_HandleTypeDef huart2;
 /* USER CODE BEGIN PV */
 volatile int32_t found_motor_id = -1;
 volatile uint8_t scan_done = 0u;
-volatile uint8_t run_test = 0U;
+volatile uint8_t run_test = 1U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -64,8 +64,12 @@ static void MX_FDCAN3_Init(void);
 int _write(int file, char *ptr, int len);
 static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx);
 static FDCAN_TxHeaderTypeDef can_setting(void);
+static int rs_exchange(uint32_t identifier, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx);
 static void scan_robostide(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header);
 static void initlize_robostride(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header);
+static uint16_t rs02_encode(float value, float min, float max);
+static void rs02_put_u16_be(uint8_t *data, uint16_t value);
+static int rs02_mit_command(uint32_t host, uint32_t motor, float angle_rad, float speed_rad_s, float kp, float kd, float torque_nm, FDCAN_TxHeaderTypeDef tx);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -78,7 +82,13 @@ int _write(int file, char *ptr, int len)
 
 }
 
-static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx) {
+static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx)
+{
+    const uint32_t identifier = (type << 24) | (host << 8) | motor;
+    return rs_exchange(identifier, host, motor, data, tx);
+}
+
+static int rs_exchange(uint32_t identifier, uint32_t host, uint32_t motor, uint8_t data[8], FDCAN_TxHeaderTypeDef tx) {
     // 0x00	0	ID取得。モーター番号とMCU固有番号を問い合わせる
     // 0x01	1	運動制御（MIT風）。位置・速度・`Kp`・`Kd`・トルクを指令する
     // 0x02	2	状態フィードバック。モーターが角度・速度・トルク・温度・故障状態を返す
@@ -89,7 +99,7 @@ static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data
     // 0x11	17	パラメーター読み出し。たとえば電圧 VBUS や速度ゲインを読む
     // 0x12	18	パラメーター書き込み。たとえばモード・目標速度・電流上限を設定する
     // 0x15	21	故障の詳細通知。故障や警告のビットを返す
-    tx.Identifier = (type << 24) | (host << 8) | motor;
+    tx.Identifier = identifier;
     if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &tx, data) != HAL_OK) {
         return 0;
     }
@@ -114,6 +124,20 @@ static int rs_command(uint32_t type, uint32_t host, uint32_t motor, uint8_t data
         }
     }
     return 0;
+}
+
+static uint16_t rs02_encode(float value, float min, float max)
+{
+    if (value < min) value = min;
+    if (value > max) value = max;
+
+    return (uint16_t)((value - min) * 65535.0f / (max - min) + 0.5f);
+}
+
+static void rs02_put_u16_be(uint8_t *data, uint16_t value)
+{
+    data[0] = (uint8_t)(value >> 8);
+    data[1] = (uint8_t)value;
 }
 
 static FDCAN_TxHeaderTypeDef can_setting(void) {
@@ -199,6 +223,21 @@ static void scan_robostide(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header) {
   fflush(stdout);
 }
 
+static int rs02_mit_command(uint32_t host, uint32_t motor, float angle_rad, float speed_rad_s, float kp, float kd, float torque_nm, FDCAN_TxHeaderTypeDef tx)
+{
+    uint8_t data[8];
+
+    rs02_put_u16_be(&data[0], rs02_encode(angle_rad, -12.566371f, 12.566371f));
+    rs02_put_u16_be(&data[2], rs02_encode(speed_rad_s, -44.0f, 44.0f));
+    rs02_put_u16_be(&data[4], rs02_encode(kp, 0.0f, 500.0f));
+    rs02_put_u16_be(&data[6], rs02_encode(kd, 0.0f, 5.0f));
+
+    const uint16_t torque = rs02_encode(torque_nm, -17.0f, 17.0f);
+
+    const uint32_t identifier = (0x01U << 24) | ((uint32_t)torque << 8) | motor;
+    return rs_exchange(identifier, host, motor, data, tx);
+}
+
 static void initlize_robostride(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_header) {
   if (found_motor_id >= 0) {
     const uint32_t motor = (uint32_t)found_motor_id;
@@ -228,18 +267,44 @@ static void initlize_robostride(uint32_t host_id, FDCAN_TxHeaderTypeDef tx_heade
     uint8_t limit_1a[8]   = {0x18, 0x70, 0, 0, 0, 0, 0x80, 0x3F};
     uint8_t speed_slow[8] = {0x0A, 0x70, 0, 0, 0, 0, 0x00, 0x3F};  // 0と1で0x700Aで速度指令を書き込む 4から7でfloatで速度を指定,3F000000で0.5
     uint8_t enable[8]     = {0};
+    uint8_t mit_mode[8] = {0x05, 0x70, 0, 0, 0, 0, 0, 0}; 
 
     int ok = rs_command(0x04U, host_id, motor, stop, tx_header) &&
              rs_command(0x12U, host_id, motor, speed_mode, tx_header) &&
              rs_command(0x12U, host_id, motor, speed_zero, tx_header) &&
              rs_command(0x12U, host_id, motor, limit_1a, tx_header) &&
              rs_command(0x03U, host_id, motor, enable, tx_header) &&
-             rs_command(0x12U, host_id, motor, speed_slow, tx_header);
+             rs_command(0x12U, host_id, motor, speed_slow, tx_header);  // 速度を0.5に指定
 
     if (ok) {
         HAL_Delay(3500U);
-        rs_command(0x12U, host_id, motor, speed_zero, tx_header);
+        rs_command(0x12U, host_id, motor, speed_zero, tx_header);       // 速度は0
     }
+
+    const int speed_ok = ok;
+    const int speed_stopped = rs_command(0x04U, host_id, motor, stop, tx_header);
+    printf("Speed reply OK: %d, Stop reply OK: %d\r\n", speed_ok, speed_stopped);
+
+    if (!speed_ok || !speed_stopped) {
+      fflush(stdout);
+      return;
+    }
+
+    ok = rs_command(0x12U, host_id, motor, mit_mode, tx_header) && rs_command(0x03U, host_id, motor, enable, tx_header);
+
+    if (ok) {
+      const uint32_t started = HAL_GetTick();
+
+      while (HAL_GetTick() - started < 1000U) {
+        // Kp=0で位置合わせをせず、Kdで0.5 rad/sへ近づける。
+        ok = rs02_mit_command(host_id, motor, 0.0f, 0.5f, 0.0f, 0.4f, 0.0f, tx_header);
+        if (!ok) {
+            break;
+        }
+        HAL_Delay(10U);
+      }
+    }
+
 
     int stopped = rs_command(0x04U, host_id, motor, stop, tx_header);
     printf("Motion reply OK: %d, Stop reply OK: %d\r\n", ok, stopped);
